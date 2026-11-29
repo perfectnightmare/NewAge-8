@@ -9,8 +9,7 @@ const DIVIDER = '─────────────────────
 
 const runBurnEnergy = require('./burn-energy.js');
 const runFashionMagazine = require('./fashion-magazine.js');
-const runMapsEvent = require('./maps.js');
-const runSlotsEvent = require('./Slots.js');
+const runSlotsEvent = require('./slots-event.js');
 const runFurnitureScript = require('./furniture.js');
 const runDailyTasks = require('./daily-tasks.js');
 const runBoyfriendKiss = require('./bfk.js');
@@ -31,6 +30,7 @@ const runTeleportLive = require('./tele-live.js');
 const runMemoryLive = require('./memory-live.js');
 const runMemoryActivation = require('./memory-activation.js');
 const runOutfitBuyer = require('./outfit-buyer.js');
+const runMapsEvent = require('./maps-event.js');
 
 
 
@@ -84,6 +84,8 @@ const scripts = [
   { name: 'Guild Attack', fn: runGuildAttack, alwaysRun: true },
   { name: 'Guild Show', fn: runGuildShow, alwaysRun: true },
   { name: 'Apartment Income', fn: runApartment, alwaysRun: true },
+  { name: 'Slots Event', fn: runSlotsEvent, alwaysRun: true },
+  { name: 'Maps Event', fn: runMapsEvent, alwaysRun: true },
   { name: 'Teleport Activation', fn: runTeleport, alwaysRun: true },
   { name: 'Teleport Live', fn: runTeleportLive, alwaysRun: true },
   { name: 'Memory Live', fn: runMemoryLive, alwaysRun: true },
