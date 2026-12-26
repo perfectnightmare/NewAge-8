@@ -1,121 +1,73 @@
 // ================================================================
-// 📸 LG.js : Ladygram (like, comment, follow, profile visits), International account only
+// 📸 LG.js : Ladygram LIKES ONLY, International account only
 // ================================================================
-// Same logic as the console snippet, rewritten for the repos (Playwright).
-// Runs on every normal run (every 30 minutes). Only the International main account does anything.
-// When the number of ladies you follow reaches FOLLOW_CAP (2000), UNFOLLOW_RANDOM_AT_CAP random
-// ladies are unfollowed, then the run carries on. CHANGED: UNFOLLOW_RANDOM_AT_CAP is now 0 (off),
-// so at the cap nobody is unfollowed and following simply stops until you change the number.
-// The log is a short summary only (likes, follows, unfollows, following now, followers).
-// CHANGED: an "Already Liked" reply no longer stops the run, and a post is never liked twice in one run.
-// CHANGED: the run stops by itself after MAX_RUN_SECONDS (default 180 = 3 minutes).
-// CHANGED: only International ladies below level 50 are followed (section 3).
+// 1) takes posts from the discovery feed and likes each one not liked yet
+// 2) only when that like is NEW, opens her profile and likes 5 more posts not liked yet
+// 3) the same lady with another newly liked feed post gets 5 more
+// NEW: runs many requests at once (PARALLEL).
+// Stops at 500 feed posts or 3 minutes, whichever comes first (or if the feed runs out).
+// No comments, no follows, no unfollows.
 // ================================================================
 
 module.exports = async function runLG(page) {
 
-  // ╔══════════════════════════════════════════════════════════════╗
-  // ║  ALL SETTINGS ARE IN THIS ONE BLOCK. EDIT ONLY HERE.         ║
-  // ╚══════════════════════════════════════════════════════════════╝
+  // ---------- SETTINGS (edit only here) ----------
+  const PARALLEL = 8;                // NEW: likes / profile reads running at once. 1 = one at a time.
+  const MAX_RUN_SECONDS = 180;       // stop the whole run after this many seconds. 0 = no time limit.
+  const MAX_POSTS = 500;             // feed posts to look at per run
+  const PROFILE_LIKES_PER_VISIT = 5; // new likes on her profile each visit. 0 = off.
+  const FEED_BATCH = 5;              // posts per feed request
+  const PROFILE_PAGE_SIZE = 20;      // profile posts read per request
 
-  // ---------- 1) MAIN SWITCHES ----------
-  const LIKE     = true;   // Like posts you haven't liked yet. Never unlikes anything.
-  const COMMENT  = true;   // Comment on posts just liked. Needs LIKE = true.
-  const FOLLOW   = true;   // Follow authors you don't follow yet. After each NEW follow, her older posts are liked too.
-  const UNFOLLOW = false;  // Unfollow ladies by the rules in section 4. Can't be on together with FOLLOW.
-
-  // ---------- 2) LIMITS AND SPEED ----------
-  const MAX_RUN_SECONDS = 180;  // CHANGED: stop the whole run after this many seconds. 0 = no time limit.
-  const MAX_POSTS   = 200;   // Feed posts to LOOK at per run.
-  const MAX_LIKES   = 200;   // Stop liking FEED posts after this many (profile likes are not counted).
-  const MAX_FOLLOWS = 200;   // Stop following after this many per run.
-  const FOLLOW_CAP  = 2000;  // When you follow this many ladies, following stops (and the clean-up below runs, if it is on).
-  const UNFOLLOW_RANDOM_AT_CAP = 0; // CHANGED: was 500. How many random ladies to unfollow when FOLLOW_CAP is reached. 0 = off (nobody is unfollowed).
-  const FEED_BATCH  = 5;     // Posts per feed request.
-  const PROFILE_POSTS_PER_LADY = 20; // After a new follow, like up to this many of her newest posts. 0 = off.
-  const COMMENT_RETRY_MS = 60000;    // After a comment rate-limit refusal, comments pause this long.
-
-  // ---------- 3) FOLLOW RULES ----------
-  const MIN_FOLLOW_LEVEL = 0;      // CHANGED: was 50. Never follow ladies below this level. 0 = rule off.
-  const FOLLOW_BELOW_LEVEL = 50;   // NEW: only follow ladies BELOW this level (50 = up to level 49). 0 = rule off.
-  const FOLLOW_SERVERS = ['int'];  // NEW: only follow ladies from these servers. Empty = all servers.
-
-  // ---------- 4) UNFOLLOW RULES (only when UNFOLLOW = true) ----------
-  const UNFOLLOW_SERVERS = [];     // e.g. ['pl','bg']. Empty = all servers.
-  const UNFOLLOW_BELOW_LEVEL = 0;  // 0 = off
-  const UNFOLLOW_ABOVE_LEVEL = 0;  // 0 = off
-  // Server tags: int bg hu gr ro cz sk hr de it es ru br tr pl lfr (il, ar, lt assumed)
-
-  // ---------- 5) PEOPLE TO NEVER TOUCH ----------
+  // ---------- PEOPLE TO NEVER TOUCH ----------
   const SKIP_IDS = [816, 2838, 3921, 355, 10737, 6767, 6765, 102, 906];   // Ladygram ids
   const SKIP_LADIES = ['pl:472989', 'pl:231'];                            // 'server:ladyId'
 
-  // ---------- 6) COMMENT LIST ----------
-  const COMMENTS = [
-    'so pretty', '✨ love this', 'gorgeous!!', 'such a lovely look 💕💕', 'Love the style', 'beautiful 🌸✨',
-    'amazing style!', '😍 wow', 'looking good!!', 'love this one 💖', 'nice pic', 'lovely 🌷',
-    'such a nice vibe...', 'you look great ✨💕', 'Great pic!', '💫 perfect', 'Very nice',
-    'such a good look 👌', 'wonderful!!', 'looks amazing 😍😍', 'love it', 'fab ✨', 'so good!!',
-    'love the vibe 💗', 'nice, love it', 'okay wow', '💖 so good, love it',
-    '😍😍', '👏👏', '💖💖', '✨✨', '🌸🌸', '💕💕', '🌟🌟', '💗💗', '🙌🙌', '🤩🤩',
-    '💫💫', '🌷🌷', '😍💖', '✨💖', '💫✨', '🌸✨', '👏✨', '💕✨', '😍✨', '🌟💫',
-    '💖💕', '🌷💖', '🌹✨', '👌💖', '🙌✨', '🤍✨', '💜✨', '👑✨', '💞💫', '🤩✨',
-    '💕💕💕', '✨✨✨', '😍😍😍', '👏👏👏', '💖💖💖', '🌸🌸🌸', '🌟🌟🌟', '💫💫💫',
-    '✨💖✨', '💖✨💖', '😍💕😍', '🌸💖🌸', '🌟✨🌟', '💕✨💕', '👏💖👏', '🌷✨🌷',
-    '💫💖💫', '🙌💕🙌', '🤩✨🤩', '🌹💖🌹',
-    '💖💖✨✨', '✨💫✨💫', '😍💕😍💕', '🌸✨🌸✨', '👏👏✨✨', '🌟💖🌟💖', '💕💫💕💫', '🌷🌸🌷🌸',
-    '✨🌟💫', '💖🌸✨', '😍👏💖', '🌟🌷💕', '💫🌸💗', '✨😍✨', '👌✨💖',
-  ];
-
-  // ╔══════════════════════════════════════════════════════════════╗
-  // ║  DO NOT EDIT BELOW THIS LINE                                 ║
-  // ╚══════════════════════════════════════════════════════════════╝
+  // ---------- DO NOT EDIT BELOW THIS LINE ----------
 
   const DEFAULT_BASE = 'https://v3.g.ladypopular.com';
   const BASE = process.env.LP_BASE || DEFAULT_BASE;
   const GRAM_URL = 'https://ladygram.v3.g.ladypopular.com/graphql';
   const MAIN_LADY_ID = String(process.env.MAIN_LADY_ID || '8884227');
 
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
   // GitHub hides square brackets in logs, so swap them for round ones
   const safe = s => String(s).replace(/\[/g, '(').replace(/\]/g, ')');
-  const log = (...a) => console.log(...a.map(x => (typeof x === 'string' ? safe(x) : x)));
+  const log = s => console.log(safe(s));
 
-  // ---- only the International main account runs this ----
   if (BASE !== DEFAULT_BASE) { log('📸 Ladygram: not the International server. Skipping.'); return; }
-  if (FOLLOW && UNFOLLOW) { log('❌ Ladygram: FOLLOW and UNFOLLOW are both on. Nothing done.'); return; }
-  if (!LIKE && !FOLLOW && !UNFOLLOW) { log('ℹ️ Ladygram: everything is switched off.'); return; }
 
-  const stats = { scanned: 0, liked: 0, commented: 0, followed: 0, unfollowed: 0, purged: 0, purges: 0,
-    profileLiked: 0, commentRefused: 0, alreadyLiked: 0 };
+  const stats = { scanned: 0, liked: 0, profileLiked: 0, alreadyLiked: 0 };
   const skipSet = new Set(SKIP_IDS.map(Number));
   const skipLadySet = new Set(SKIP_LADIES.map(String));
-  const followServerSet = new Set(FOLLOW_SERVERS.map(s => String(s).toLowerCase()));   // NEW
-  const unfollowServerSet = new Set(UNFOLLOW_SERVERS.map(s => String(s).toLowerCase()));
-  const likedIds = new Set();   // CHANGED: post ids already liked (before or during this run), never liked twice
-  let commentBlockedUntil = 0;
-  let lastComment = -1;
-  let profileVisitsOff = false;
-  let followingNow = null;     // last known following count, for the summary
-  let followersNow = null;     // how many ladies follow you, for the summary
-  let stoppedBy = '';          // error text, shown in the summary
-  let timedOut = false;        // CHANGED: true when the time limit ended the run
+  const likedIds = new Set();    // never send two likes for one post (a second like removes it)
+  const visited = new Set();     // ladies whose profile was opened
+  const doneLadies = new Set();  // nothing left to like on her profile
+  const resumePage = new Map();  // where to carry on if she appears again
+  const ladyQueue = new Map();   // NEW: one visit at a time per lady
+  const tasks = [];              // NEW: work running in the background
+  let profileFails = 0;          // profile read errors in a row
+  let followingNow = null;
+  let followersNow = null;
+  let stoppedBy = '';
+  let timedOut = false;
   const t0 = Date.now();
 
-  // CHANGED: true when the run has used up its time. Checked before every request batch.
-  const timeUp = () => {
+  // NEW: true when nothing more should be sent (time is up, or something went wrong)
+  const stop = () => {
+    if (stoppedBy) return true;
     if (MAX_RUN_SECONDS > 0 && Date.now() - t0 >= MAX_RUN_SECONDS * 1000) { timedOut = true; return true; }
     return false;
   };
 
-  // NEW: may this lady be followed? (level and server rules from section 3)
-  const canFollow = u => {
-    const lvl = Number(u.lady_level);
-    if (!(lvl >= MIN_FOLLOW_LEVEL)) return false;
-    if (FOLLOW_BELOW_LEVEL > 0 && !(lvl < FOLLOW_BELOW_LEVEL)) return false;
-    if (followServerSet.size > 0 && !followServerSet.has(String(u.game_id || '').toLowerCase())) return false;
-    return true;
-  };
+  // NEW: lets at most PARALLEL requests run at the same time
+  let active = 0;
+  const waiting = [];
+  async function limit(fn) {
+    while (active >= PARALLEL) await new Promise(r => waiting.push(r));
+    active++;
+    try { return await fn(); }
+    finally { active--; const next = waiting.shift(); if (next) next(); }
+  }
 
   try {
 
@@ -140,7 +92,7 @@ module.exports = async function runLG(page) {
     const myId = Number(payload.user_id);
     if (!myId) throw new Error('Could not read your Ladygram id from the token.');
 
-    // one request at a time, 60 s limit
+    // one request, 60 s limit
     async function gql(op, query, variables) {
       const text = await page.evaluate(async ({ url, token, op, query, variables }) => {
         const ctrl = new AbortController();
@@ -166,228 +118,124 @@ module.exports = async function runLG(page) {
 
     // ---------- queries ----------
     const Q_PROFILE = 'query GetProfile($id: Int!) { userById(id: $id) { id countFollowing countFollowers } }';
-    const Q_FOLLOWING = 'query GetFollowing($id: Int!, $first: Int!, $page: Int!) { userById(id: $id) { id following(first: $first, page: $page) { paginatorInfo { hasMorePages } data { id lady_name lady_level game_id } } } }';
     const Q_FEED = 'query GetDiscoveryFeed($count: Int, $cacheIndex: Int) { me { id feedDiscovery(count: $count, cacheIndex: $cacheIndex) { id type content { ... on Post { id user { id game_id lady_id lady_name lady_level isFollowedByMe isBlocked } contents { type body } myReactions { id type } } } } } }';
     const Q_PROFILE_POSTS = 'query GetProfilePosts($id: Int!, $page: Int!, $first: Int!) { userById(id: $id) { id posts(page: $page, first: $first) { data { id myReactions { id type } contents(types: [1, 2]) { id type body } } } } }';
     const Q_LIKE = 'mutation LikePost($id: Int!) { likePost(id: $id) { reactions_count myReactions { id type } } }';
-    const Q_COMMENT = 'mutation CommentPost($id: Int!, $text: String) { commentPost(id: $id, text: $text) { id body } }';
-    const Q_FOLLOW = 'mutation FollowUser($id: Int!) { followUser(id: $id) { id } }';
-    const Q_UNFOLLOW = 'mutation UnFollowUser($id: Int!) { unFollowUser(id: $id) { id } }';
 
-    const getFollowingCount = async () => {
-      const d = await gql('GetProfile', Q_PROFILE, { id: myId });
-      followersNow = Number(d.userById.countFollowers);
-      return Number(d.userById.countFollowing);
-    };
-
-    async function readFollowingList() {
-      const list = [];
-      for (let p = 1; p <= 300; p++) {
-        if (timeUp()) break;   // CHANGED
-        const d = await gql('GetFollowing', Q_FOLLOWING, { id: myId, first: 15, page: p });
-        const f = d.userById.following;
-        f.data.forEach(u => list.push(u));
-        if (!f.paginatorInfo.hasMorePages) break;
-        await sleep(200);
-      }
-      return list;
-    }
-
-    async function unfollowOne(u) {
-      const d = await gql('UnFollowUser', Q_UNFOLLOW, { id: Number(u.id) });
-      if (!d.unFollowUser || Number(d.unFollowUser.id) !== Number(u.id)) throw new Error('Unfollow reply was not as expected for ' + u.lady_name);
-    }
-
-    // at FOLLOW_CAP, unfollow UNFOLLOW_RANDOM_AT_CAP random ladies from your following list
-    async function randomPurge() {
-      const list = await readFollowingList();
-      const n = Math.min(UNFOLLOW_RANDOM_AT_CAP, list.length);
-      for (let i = list.length - 1; i > 0; i--) {            // shuffle
-        const j = Math.floor(Math.random() * (i + 1));
-        [list[i], list[j]] = [list[j], list[i]];
-      }
-      for (const u of list.slice(0, n)) {
-        if (timeUp()) break;   // CHANGED: the clean-up carries on in the next run
-        await unfollowOne(u);
-        stats.purged++; stats.unfollowed++;
-      }
-      stats.purges++;
-      return await getFollowingCount();
-    }
-
-    // CHANGED: one safe like. Returns true only if a NEW like was made.
-    // A post already liked (earlier in this run, or the game says "Already Liked") is skipped, never an error.
+    // one safe like. Returns true only if a NEW like was made.
     async function likeOnce(postId) {
       const key = String(postId);
       if (likedIds.has(key)) return false;
-      try {
-        const ld = await gql('LikePost', Q_LIKE, { id: Number(postId) });
-        const ok = ld.likePost && ld.likePost.myReactions && ld.likePost.myReactions.length > 0;
-        if (!ok) throw new Error('Like on post ' + postId + ' did not register. Stopping so nothing gets toggled.');
-        likedIds.add(key);
-        return true;
-      } catch (e) {
-        if (String(e.message).includes('Already Liked')) {
-          likedIds.add(key);
-          stats.alreadyLiked++;
+      likedIds.add(key);   // NEW: claimed before sending, so nothing else can send it too
+      return limit(async () => {
+        if (stop()) return false;
+        try {
+          const ld = await gql('LikePost', Q_LIKE, { id: Number(postId) });
+          const ok = ld.likePost && ld.likePost.myReactions && ld.likePost.myReactions.length > 0;
+          if (!ok) throw new Error('Like on post ' + postId + ' did not register. Stopping so nothing gets toggled.');
+          return true;
+        } catch (e) {
+          if (String(e.message).includes('Already Liked')) { stats.alreadyLiked++; return false; }
+          stoppedBy = stoppedBy || e.message;
           return false;
         }
-        throw e;   // any other problem still stops the run
+      });
+    }
+
+    // like up to 5 posts on her profile that are not liked yet, going back page by page
+    async function likeProfile(u) {
+      const lady = String(u.id);
+      if (PROFILE_LIKES_PER_VISIT <= 0 || profileFails >= 3 || doneLadies.has(lady)) return;
+      let pageNo = resumePage.get(lady) || 1;
+      let got = 0;
+      const seenHere = new Set();
+
+      while (!stop()) {
+        let posts;
+        try {
+          posts = await limit(async () => {
+            if (stop()) return null;
+            const d = await gql('GetProfilePosts', Q_PROFILE_POSTS, { id: Number(u.id), page: pageNo, first: PROFILE_PAGE_SIZE });
+            return (d.userById && d.userById.posts && d.userById.posts.data) || [];
+          });
+          if (posts === null) return;
+          visited.add(lady);
+          profileFails = 0;
+        } catch (e) {
+          profileFails++;
+          log(`⚠️ Ladygram: could not read page ${pageNo} of ${u.lady_name} (${String(e.message).slice(0, 160)})`);
+          if (profileFails === 3) log('⚠️ Ladygram: 3 profile errors in a row. Profile visits are off for the rest of this run.');
+          return;
+        }
+
+        const fresh = posts.filter(p => p && p.id && !seenHere.has(String(p.id)));
+        if (!fresh.length) { doneLadies.add(lady); return; }   // no more posts
+        fresh.forEach(p => seenHere.add(String(p.id)));
+
+        // NEW: the unliked ones on this page are liked together
+        const picks = fresh
+          .filter(p => Array.isArray(p.myReactions) && p.myReactions.length === 0 && !likedIds.has(String(p.id)))
+          .slice(0, PROFILE_LIKES_PER_VISIT - got);
+        const results = await Promise.all(picks.map(p => likeOnce(p.id)));
+        const made = results.filter(Boolean).length;
+        got += made;
+        stats.profileLiked += made;
+        if (got >= PROFILE_LIKES_PER_VISIT) { resumePage.set(lady, pageNo); return; }
+        pageNo++;
       }
     }
 
-    // shared comment step. Returns true if a comment was posted.
-    async function tryComment(postId) {
-      if (!COMMENT) return false;
-      if (Date.now() < commentBlockedUntil) return false;
-      if (commentBlockedUntil > 0) commentBlockedUntil = 0;
-      let k;
-      do { k = Math.floor(Math.random() * COMMENTS.length); } while (COMMENTS.length > 1 && k === lastComment);
-      lastComment = k;
-      try {
-        const cd = await gql('CommentPost', Q_COMMENT, { id: Number(postId), text: COMMENTS[k] });
-        if (!cd.commentPost || !cd.commentPost.id) throw new Error('Comment on post ' + postId + ' did not go through.');
-        stats.commented++;
-        return true;
-      } catch (e) {
-        if (String(e.message).includes('rate_limit')) {
-          commentBlockedUntil = Date.now() + COMMENT_RETRY_MS;
-          stats.commentRefused++;
-          return false;
-        }
-        throw e;
+    const me = await gql('GetProfile', Q_PROFILE, { id: myId });
+    followingNow = Number(me.userById.countFollowing);
+    followersNow = Number(me.userById.countFollowers);
+
+    // ---------- FEED: LIKE THE POST, THEN HER PROFILE ----------
+    const seen = new Set();
+    let cacheIndex = 1, emptyBatches = 0;
+
+    while (stats.scanned < MAX_POSTS && !stop()) {
+      const d = await gql('GetDiscoveryFeed', Q_FEED, { count: FEED_BATCH, cacheIndex });
+      const items = (d.me && d.me.feedDiscovery) || [];
+      if (!items.length) break;
+
+      let fresh = 0;
+      for (const it of items) {
+        if (stats.scanned >= MAX_POSTS || stop()) break;
+        const c = it && it.content;
+        if (!c || !c.id || !Array.isArray(c.myReactions) || !c.user) continue;   // not a post
+        if (seen.has(c.id)) continue;
+        seen.add(c.id); fresh++; stats.scanned++;
+        if (c.myReactions.length > 0) { likedIds.add(String(c.id)); continue; }
+
+        const u = c.user;
+        if (Number(u.id) === myId || u.isBlocked) continue;
+        if (skipSet.has(Number(u.id)) || skipLadySet.has(`${u.game_id}:${u.lady_id}`)) continue;
+
+        // NEW: runs in the background while the feed carries on
+        tasks.push((async () => {
+          if (!await likeOnce(c.id)) return;
+          stats.liked++;
+          const lady = String(u.id);
+          const turn = (ladyQueue.get(lady) || Promise.resolve()).then(() => likeProfile(u));
+          ladyQueue.set(lady, turn);
+          await turn;
+        })().catch(e => { stoppedBy = stoppedBy || e.message; }));
       }
-    }
 
-    // right after a new follow: like (and comment on) her newest posts that you haven't liked yet
-    async function visitProfilePosts(u) {
-      if (!LIKE || profileVisitsOff || PROFILE_POSTS_PER_LADY <= 0) return;
-      if (timeUp()) return;   // CHANGED
-      let posts;
-      try {
-        const d = await gql('GetProfilePosts', Q_PROFILE_POSTS, { id: Number(u.id), page: 1, first: PROFILE_POSTS_PER_LADY });
-        posts = (d.userById && d.userById.posts && d.userById.posts.data) || [];
-      } catch (e) {
-        profileVisitsOff = true;
-        log(`⚠️ Ladygram: could not read ${u.lady_name}'s posts (${String(e.message).slice(0, 160)}). Profile visits are off for the rest of this run.`);
-        return;
-      }
-      posts = posts.slice(0, PROFILE_POSTS_PER_LADY);
-      for (const p of posts) {
-        if (timeUp()) return;   // CHANGED
-        if (!p || !p.id || !Array.isArray(p.myReactions)) continue;   // unknown like state: never touch it
-        if (p.myReactions.length > 0) { likedIds.add(String(p.id)); continue; }   // CHANGED: remember it
-        if (await likeOnce(p.id)) {                                               // CHANGED
-          stats.profileLiked++;
-          await tryComment(p.id);
-        }
-      }
-    }
-
-    let followingCount = await getFollowingCount();
-    followingNow = followingCount;
-
-    // ---------- UNFOLLOW (by server / level rules) ----------
-    if (UNFOLLOW) {
-      const list = await readFollowingList();
-      const levelRuleOn = UNFOLLOW_BELOW_LEVEL > 0 || UNFOLLOW_ABOVE_LEVEL > 0;
-      const matches = u => {
-        if (unfollowServerSet.size > 0 && !unfollowServerSet.has(String(u.game_id || '').toLowerCase())) return false;
-        if (levelRuleOn) {
-          const lvl = Number(u.lady_level);
-          const below = UNFOLLOW_BELOW_LEVEL > 0 && lvl < UNFOLLOW_BELOW_LEVEL;
-          const above = UNFOLLOW_ABOVE_LEVEL > 0 && lvl > UNFOLLOW_ABOVE_LEVEL;
-          if (!(below || above)) return false;
-        }
-        return true;
-      };
-      for (const u of list.filter(matches)) {
-        if (timeUp()) break;   // CHANGED
-        await unfollowOne(u);
-        stats.unfollowed++; followingCount--; followingNow = followingCount;
-      }
-    }
-
-    // ---------- FEED: LIKE (+ COMMENT), FOLLOW (+ profile visit) ----------
-    if (LIKE || FOLLOW) {
-      const seen = new Set();
-      const followedNow = new Set();
-      let cacheIndex = 1, emptyBatches = 0, finished = false;
-
-      while (!finished && stats.scanned < MAX_POSTS && !timeUp()) {   // CHANGED
-        const d = await gql('GetDiscoveryFeed', Q_FEED, { count: FEED_BATCH, cacheIndex });
-        const items = (d.me && d.me.feedDiscovery) || [];
-        if (!items.length) break;
-
-        let fresh = 0;
-        for (const it of items) {
-          if (timeUp()) { finished = true; break; }   // CHANGED
-          const c = it && it.content;
-          if (!c || !c.id || !Array.isArray(c.myReactions) || !c.user) continue;   // not a post
-          if (seen.has(c.id)) continue;
-          seen.add(c.id); fresh++; stats.scanned++;
-          if (c.myReactions.length > 0) likedIds.add(String(c.id));   // CHANGED: remember posts you already liked
-
-          const u = c.user;
-          const mine = Number(u.id) === myId;
-
-          if (skipSet.has(Number(u.id)) || skipLadySet.has(`${u.game_id}:${u.lady_id}`)) {
-            if (stats.scanned >= MAX_POSTS) break;
-            continue;
-          }
-          if (u.isBlocked) {
-            if (stats.scanned >= MAX_POSTS) break;
-            continue;
-          }
-
-          // like
-          if (LIKE && !mine && stats.liked < MAX_LIKES && c.myReactions.length === 0) {
-            if (await likeOnce(c.id)) {      // CHANGED
-              stats.liked++;
-              await tryComment(c.id);
-            }
-          }
-
-          // follow (random clean-up when the cap is reached), then visit her profile
-          if (FOLLOW && !mine && !u.isFollowedByMe && !followedNow.has(u.id) && stats.followed < MAX_FOLLOWS) {
-            if (canFollow(u)) {   // CHANGED: level and server rules
-              if (followingCount >= FOLLOW_CAP && UNFOLLOW_RANDOM_AT_CAP > 0) {
-                followingCount = await randomPurge();
-                followingNow = followingCount;
-              }
-              if (followingCount < FOLLOW_CAP) {
-                const fd = await gql('FollowUser', Q_FOLLOW, { id: Number(u.id) });
-                if (!fd.followUser || Number(fd.followUser.id) !== Number(u.id)) throw new Error('Follow reply was not as expected for ' + u.lady_name);
-                followedNow.add(u.id);
-                stats.followed++;
-                followingCount++;
-                followingNow = followingCount;
-                await visitProfilePosts(u);
-              }
-            }
-          }
-
-          const likesDone = !LIKE || stats.liked >= MAX_LIKES;
-          const followsDone = !FOLLOW || stats.followed >= MAX_FOLLOWS;
-          if (likesDone && followsDone) { finished = true; break; }
-          if (stats.scanned >= MAX_POSTS) break;
-        }
-
-        emptyBatches = fresh === 0 ? emptyBatches + 1 : 0;
-        if (emptyBatches >= 3) break;
-        cacheIndex++;
-      }
+      emptyBatches = fresh === 0 ? emptyBatches + 1 : 0;
+      if (emptyBatches >= 3) break;
+      cacheIndex++;
     }
 
   } catch (e) {
-    stoppedBy = e.message;
+    stoppedBy = stoppedBy || e.message;
   }
 
-  // one short summary instead of the long log
+  await Promise.all(tasks);   // NEW: wait for the background work to finish
+
+  // ---------- SUMMARY ----------
   const secs = Math.round((Date.now() - t0) / 1000);
-  if (stats.scanned || stats.followed || stats.unfollowed || stoppedBy || followingNow !== null) {
-    log(`📸 Ladygram summary (${secs}s) | likes ${stats.liked + stats.profileLiked} (feed ${stats.liked}, profiles ${stats.profileLiked}) | follows ${stats.followed} | unfollows ${stats.unfollowed} | following now ${followingNow === null ? '?' : followingNow} | followers ${followersNow === null ? '?' : followersNow}`);
-    if (timedOut) log(`⏱️ Ladygram stopped by the time limit (${MAX_RUN_SECONDS}s). The next run carries on.`);   // CHANGED
-    if (stoppedBy) log(`❌ Ladygram stopped: ${stoppedBy}`);
-  }
+  log(`📸 Ladygram summary (${secs}s) | likes ${stats.liked + stats.profileLiked} (feed ${stats.liked}, profiles ${stats.profileLiked}) | ladies visited ${visited.size} | feed posts ${stats.scanned}/${MAX_POSTS} | following now ${followingNow === null ? '?' : followingNow} | followers ${followersNow === null ? '?' : followersNow}`);
+  if (timedOut) log(`⏱️ Ladygram stopped by the time limit (${MAX_RUN_SECONDS}s). The next run carries on.`);
+  if (stoppedBy) log(`❌ Ladygram stopped: ${stoppedBy}`);
 };
